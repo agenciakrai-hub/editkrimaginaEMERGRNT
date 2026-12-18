@@ -37,6 +37,9 @@ export default function ManualEditor() {
   const [transform, setTransform] = useState({ rotation: 0, perspectiveX: 0, perspectiveY: 0 });
   const [crop, setCrop] = useState({ x: 0, y: 0, width: 1, height: 1 });
   const [activePanel, setActivePanel] = useState("adjustments");
+  const [localSuggestion, setLocalSuggestion] = useState(null);
+  const [localAnalysis, setLocalAnalysis] = useState(false);
+  const [localAnalysisError, setLocalAnalysisError] = useState("");
   const [renderTick, setRenderTick] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
@@ -299,6 +302,67 @@ export default function ManualEditor() {
     img.onerror = () => { toast({ title: "No se pudo cargar la imagen", variant: "destructive" }); };
     img.src = url;
     e.target.value = "";
+  };
+
+  const localSuggestionCurrent = localSuggestion?.image === image &&
+    localSuggestion?.layers === layers && localSuggestion?.transform === transform;
+
+  const analyzeWithLocalOllama = async () => {
+    if (!image || localAnalysis) return;
+    setLocalAnalysis(true);
+    setLocalAnalysisError("");
+    setLocalSuggestion(null);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 65000);
+    try {
+      // Only a small preview goes to the loopback service on this computer.
+      const scale = Math.min(1, 768 / Math.max(image.naturalWidth, image.naturalHeight));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      const keys = ["exposure", "highlights", "shadows", "temperature", "contrast", "saturation"];
+      renderComposite(canvas.getContext("2d"), image, layers, canvas.width, canvas.height, transform);
+      const photo = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.78));
+      if (!photo || photo.size > 700000) throw new Error("No se pudo preparar la vista reducida.");
+      const response = await fetch("http://127.0.0.1:18743/ajustes", {
+        method: "POST",
+        headers: { "Content-Type": "image/jpeg", "X-KR-Analisis": "local-v1" },
+        credentials: "omit",
+        cache: "no-store",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        body: photo,
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error("KRAI Connect local no pudo completar el análisis. Comprueba que Ollama está activo.");
+      const { adjustments } = await response.json();
+      const bounds = { exposure:[-20,20], highlights:[-30,0], shadows:[0,30], temperature:[-12,12], contrast:[-12,12], saturation:[-8,4] };
+      if (!adjustments || keys.some((key) => !Number.isInteger(adjustments[key]) ||
+        adjustments[key] < bounds[key][0] || adjustments[key] > bounds[key][1])) {
+        throw new Error("El modelo no devolvió una propuesta válida.");
+      }
+      setLocalSuggestion({ image, layers, transform, values: Object.fromEntries(keys.map((key) => [key, adjustments[key]])) });
+    } catch (error) {
+      setLocalAnalysisError(error.name === "AbortError" ? "El análisis local agotó el tiempo." :
+        error.name === "TypeError" ? "Abre KRAI Connect local en este Windows y permite el acceso local del navegador si lo solicita." :
+        error.message);
+    } finally {
+      clearTimeout(timeout);
+      setLocalAnalysis(false);
+    }
+  };
+
+  const applyLocalSuggestion = () => {
+    if (!localSuggestionCurrent) return;
+    const layer = {
+      id: genId(), name: "Luz y color · Ollama local",
+      adjustments: { ...getDefaultAdjustments(), ...localSuggestion.values },
+      maskCanvas: null, opacity: 1, visible: true,
+    };
+    setLayers((before) => before === layers ? [...before, layer] : before);
+    setActiveLayerId(layer.id);
+    setLocalSuggestion(null);
+    requestRender();
   };
 
   const addLayer = () => {
@@ -698,6 +762,27 @@ export default function ManualEditor() {
                   <TabsTrigger value="transform" className="flex-1 text-xs">Transformar</TabsTrigger>
                 </TabsList>
                 <TabsContent value="adjustments" className="mt-0">
+                  <div className="space-y-2 border-b border-border p-3">
+                    <Button type="button" size="sm" variant="outline" onClick={analyzeWithLocalOllama} disabled={!image || localAnalysis}>
+                      {localAnalysis ? "Analizando en este PC…" : "Analizar luz y color · Ollama local"}
+                    </Button>
+                    {localAnalysisError && <p role="alert" className="text-xs">{localAnalysisError}</p>}
+                    {localSuggestion && !localSuggestionCurrent && <p className="text-xs">La foto o su edición cambió; vuelve a analizarla.</p>}
+                    {localSuggestionCurrent && (
+                      <div className="space-y-2 text-xs">
+                        <p>Propuesta de Ollama. Aún no se ha aplicado.</p>
+                        <dl className="grid grid-cols-2 gap-1">
+                          {Object.entries({exposure:"Exposición", highlights:"Luces", shadows:"Sombras", temperature:"Temperatura", contrast:"Contraste", saturation:"Saturación"}).map(([key, label]) => (
+                            <div key={key} className="flex justify-between gap-2"><dt>{label}</dt><dd>{localSuggestion.values[key]}</dd></div>
+                          ))}
+                        </dl>
+                        <div className="flex flex-wrap gap-2">
+                          <Button type="button" size="sm" onClick={applyLocalSuggestion}>Aplicar como capa</Button>
+                          <Button type="button" size="sm" variant="ghost" onClick={() => setLocalSuggestion(null)}>Descartar</Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <AdjustmentsPanel layer={activeLayer} onChange={handleAdjustmentChange} onReset={resetAdjustments} />
                 </TabsContent>
                 <TabsContent value="layers" className="mt-0">
