@@ -89,7 +89,7 @@ async def adjustments(r: Request):
                 if meta.get("adapter") != "pilot_ollama" or meta.get("config", {}).get("model") != MODEL:
                     return error(503, "No se encontró el modelo local verificado.", True)
                 reply = await client.post(PILOT + "/api/engine-registry/" + ENGINE + "/test", headers=headers,
-                    json={"task": "vision", "prompt": PROMPT, "input": {"image_b64": base64.b64encode(photo).decode("ascii")}})
+                    json={"task": "vision", "prompt": PROMPT, "input": {"image_b64": base64.b64encode(photo).decode("ascii"), "image_mime_type": "image/jpeg"}})
                 reply.raise_for_status()
                 result = reply.json()
                 if not result.get("ok"):
