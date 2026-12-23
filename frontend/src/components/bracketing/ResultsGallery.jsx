@@ -38,9 +38,9 @@ export default function ResultsGallery({ results, onDownload, onEdit, onAiEdit, 
               </div>
             </div>
             <div className="p-3 flex items-center justify-between">
-              <span className="text-xs font-mono text-gray-400">Escena {r.index + 1}</span>
+              <span className="text-xs font-mono text-gray-400">{r.panorama ? "HDR 360°" : "Escena"} {r.index + 1}</span>
               <div className="flex gap-2"><button onClick={() => onSave(r)} title="Guardar copia en propiedad" className="p-1.5 rounded-lg bg-gray-800 text-cyan-300"><Save className="w-3.5 h-3.5" /></button>
-                <button
+                {!r.panorama && <><button
                   onClick={() => setCompareResult(r)}
                   className="p-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-cyan-300"
                   title="Comparar original vs fusionada"
@@ -53,7 +53,7 @@ export default function ResultsGallery({ results, onDownload, onEdit, onAiEdit, 
                   title="Acabado IA · 1 crédito"
                 >
                   <Cpu className="w-3.5 h-3.5" />
-                </button>
+                </button></>}
                 <button
                   onClick={() => onDownload(r)}
                   className="p-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300"

@@ -12,6 +12,26 @@ import FilePreview from "./FilePreview";
 import ProcessingPanel from "./ProcessingPanel";
 import ResultsGallery from "./ResultsGallery";
 
+function inspGroups(files) {
+  const scenes = new Map();
+  for (const file of files) {
+    const match = file.name.match(/^(.+)_(\d{3})\.insp$/i);
+    if (!match) throw Error("Usa los INSP originales sin renombrar y separa los demás formatos.");
+    const key = match[1];
+    if (!scenes.has(key)) scenes.set(key, new Map());
+    const scene = scenes.get(key);
+    const index = Number(match[2]);
+    if (scene.has(index)) throw Error("Exposición repetida: " + file.name);
+    scene.set(index, file);
+  }
+  return Array.from(scenes, ([name, scene]) => {
+    if (scene.size !== 3 || ![1,2,3].every(i => scene.has(i))) {
+      throw Error(name + " necesita las tres exposiciones _001, _002 y _003.");
+    }
+    return [scene.get(1), scene.get(2), scene.get(3)];
+  });
+}
+
 export default function BracketingModule({ projects: propProjects, initialProjectId, onResultStored }) {
   const { refresh } = useAuth();
   const { toast } = useToast();
@@ -76,7 +96,8 @@ export default function BracketingModule({ projects: propProjects, initialProjec
 
   const runWorker = (groupImageDatas, groupIndex, onProgress) => {
     return new Promise((resolve, reject) => {
-      const worker = new Worker("/bracketingWorker.js?v=krai1"); workerRef.current = worker;
+      const panorama = groupImageDatas[0] instanceof File;
+      const worker = new Worker(panorama ? "/insp360Worker.js?v=1" : "/bracketingWorker.js?v=krai1"); workerRef.current = worker;
       const timer = setTimeout(() => { worker.terminate(); reject(new Error("Tiempo de fusión agotado.")); },180000);
       worker.onmessage = (e) => {
         const msg = e.data;
@@ -94,23 +115,28 @@ export default function BracketingModule({ projects: propProjects, initialProjec
         clearTimeout(timer); worker.terminate();
         reject(new Error(e.message || "Worker error"));
       };
-      worker.postMessage(
+      if (panorama) worker.postMessage({ files: groupImageDatas });
+      else worker.postMessage(
         { groupImageDatas, groupIndex },
         groupImageDatas.map((d) => d.data)
       );
     });
   };
 
+  const panorama = files.some(file => /\.insp$/i.test(file.name));
+  const size = panorama ? 3 : bracketSize;
   const handleProcess = async () => {
     if (step === "processing" || aiBusy) return;
-    if (files.length % bracketSize) { setValidationError("Completa todos los grupos de exposiciones antes de fusionar."); return; }
-    if (files.length < bracketSize) {
-      setValidationError(`Necesitas al menos ${bracketSize} fotos para una escena HDR`);
+    let groups;
+    try {
+      if (!files.length || (!panorama && files.length % size)) throw Error("Completa los grupos de exposiciones.");
+      groups = panorama ? inspGroups(files) : groupIntoBrackets(files, size).groups;
+    } catch (error) {
+      setValidationError(error.message);
       return;
     }
     setValidationError("");
     setStep("processing");
-    const { groups } = groupIntoBrackets(files, bracketSize);
     const initialScenes = groups.map((g, i) => ({
       index: i,
       fileCount: g.length,
@@ -126,11 +152,11 @@ export default function BracketingModule({ projects: propProjects, initialProjec
           setScenes((prev) =>
             prev.map((s) => (s.index === groupIndex ? { ...s, status: "processing" } : s))
           );
-          const groupImageDatas = [];
+          const groupImageDatas = panorama ? group : [];
           let targetW = null;
           let targetH = null;
           let referencePreview = null;
-          for (const [fileIndex,file] of group.entries()) {
+          if (!panorama) for (const [fileIndex,file] of group.entries()) {
             const { imageData, width, height } = await loadImageFromFile(file, targetW, targetH);
             if (targetW === null) {
               targetW = width;
@@ -149,19 +175,20 @@ export default function BracketingModule({ projects: propProjects, initialProjec
             );
           });
           const url = URL.createObjectURL(blob);
-          const originalUrl = URL.createObjectURL(referencePreview);
+          const originalUrl = panorama ? url : URL.createObjectURL(referencePreview);
+          const filename = panorama ? group[0].name.replace(/_001\.insp$/i, "_HDR_360.jpg") : `hdr_scene_${groupIndex+1}.jpg`;
           urlsRef.current.push(url,originalUrl);
           setScenes((prev) =>
             prev.map((s) => (s.index === groupIndex ? { ...s, status: "done", progress: 100 } : s))
           );
           setResults((prev) =>
-            [...prev, { blob, url, originalUrl, index: groupIndex, alignment, sharpness }].sort((a, b) => a.index - b.index)
+            [...prev, { blob, url, originalUrl, filename, panorama, index: groupIndex, alignment, sharpness }].sort((a, b) => a.index - b.index)
           );
           // Persistir el HDR en la carpeta del proyecto seleccionado.
           if (selectedProjectId) {
             try {
               const { file_url } = await base44.integrations.Core.UploadFile({
-                file: new File([blob], `hdr_${groupIndex + 1}.jpg`, { type: "image/jpeg" }),
+                file: new File([blob], filename, { type: "image/jpeg" }),
               });
               await base44.entities.MediaAsset.create({
                 name: `HDR escena ${groupIndex + 1}`,
@@ -176,7 +203,9 @@ export default function BracketingModule({ projects: propProjects, initialProjec
           }
           // Diagnosticar trepidación
           const maxShift = Math.max(...(alignment || []).map(a => Math.max(Math.abs(a.dx), Math.abs(a.dy))));
-          if (maxShift > 0) {
+          if (panorama) {
+            toast({ title: "Panorámica HDR 360° lista", description: filename });
+          } else if (maxShift > 0) {
             toast({ title: `Escena ${groupIndex + 1}: trepidación corregida`, description: `Desplazamiento corregido: ${maxShift}px · Nitidez: ${sharpness}` });
           } else {
             toast({ title: `Escena ${groupIndex + 1} fusionada`, description: `Sin trepidación detectada · Nitidez: ${sharpness}` });
@@ -195,7 +224,7 @@ export default function BracketingModule({ projects: propProjects, initialProjec
   const handleDownload = (result) => {
     const a = document.createElement("a");
     a.href = result.url;
-    a.download = `hdr_scene_${result.index + 1}.jpg`;
+    a.download = result.filename;
     a.click();
   };
 
@@ -219,7 +248,7 @@ export default function BracketingModule({ projects: propProjects, initialProjec
     catch(e) {toast({title:"No se pudo guardar",description:e.message,variant:"destructive"});}
   };
 
-  const sceneCount = bracketSize > 0 ? Math.floor(files.length / bracketSize) : 0;
+  const sceneCount = panorama ? new Set(files.map(f => f.name.replace(/_\d{3}\.insp$/i, ''))).size : Math.floor(files.length / size);
 
   return (
     <div className="space-y-6">
@@ -278,16 +307,16 @@ export default function BracketingModule({ projects: propProjects, initialProjec
             {files.length > 0 && (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-gray-900/50 border border-gray-800">
-                  <BracketSelector value={bracketSize} onChange={setBracketSize} totalFiles={files.length} />
+                  {panorama ? <span className="text-sm text-cyan-300">ONE X2 · 3 exposiciones por escena · JPG 360°</span> : <BracketSelector value={bracketSize} onChange={setBracketSize} totalFiles={files.length} />}
                   <button
                     onClick={handleProcess}
-                    disabled={files.length < bracketSize || files.length % bracketSize !== 0}
+                    disabled={!panorama && (files.length < size || files.length % size !== 0)}
                     className="px-5 py-2 rounded-lg bg-gradient-to-r from-blue-500 to-cyan-400 text-white text-sm font-medium flex items-center gap-2 disabled:opacity-50"
                   >
                     <Play className="w-4 h-4" /> Procesar {sceneCount} escena{sceneCount !== 1 ? "s" : ""}
                   </button>
                 </div>
-                <FilePreview files={files} bracketSize={bracketSize} onClear={handleClear} />
+                {panorama ? <div className="text-sm text-gray-300">{files.length} archivos · Cámara fija · Conserva los nombres originales. <button onClick={handleClear} className="underline">Limpiar</button></div> : <FilePreview files={files} bracketSize={bracketSize} onClear={handleClear} />}
                 {validationError && <p className="text-sm text-destructive">{validationError}</p>}
               </>
             )}

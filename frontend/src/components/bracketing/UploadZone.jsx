@@ -3,7 +3,7 @@ import { UploadCloud } from "lucide-react";
 import { motion } from "framer-motion";
 
 const IMAGE_EXTENSIONS = [
-  ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp", ".gif",
+  ".insp", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp", ".gif",
   ".raw", ".cr2", ".cr3", ".nef", ".arw", ".dng", ".raf", ".orf", ".rw2", ".pef", ".srw",
 ];
 
@@ -63,9 +63,9 @@ export default function UploadZone({ onFilesSelected, disabled }) {
         </div>
         <div>
           <p className="text-sm font-medium text-gray-200">
-            Arrastra tus fotos RAW o haz clic para seleccionar
+            Arrastra tus fotos INSP o RAW o haz clic para seleccionar
           </p>
-          <p className="text-xs text-gray-500 mt-1">JPG, PNG · RAW con vista previa · Salida hasta 2400 px</p>
+          <p className="text-xs text-gray-500 mt-1">Insta360 ONE X2 · 3 INSP → JPG 360° de 5760 × 2880 · JPG, PNG y RAW hasta 2400 px</p>
         </div>
       </label>
     </motion.div>
